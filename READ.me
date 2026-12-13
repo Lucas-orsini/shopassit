@@ -1,0 +1,57 @@
+# ShopAssist
+
+Agent de support client pour une boutique en ligne fictive, construit pas à pas pour apprendre à concevoir un agent IA.
+
+**Objectif de la semaine 1 :** un agent codé à la main qui répond à un client, va chercher l'état d'une commande et ouvre un ticket quand il ne sait pas faire.
+
+## Stack
+
+- Python 3.11, géré avec [uv](https://docs.astral.sh/uv/)
+- [OpenRouter](https://openrouter.ai) pour l'accès au modèle (API compatible OpenAI)
+- `openai`, `pydantic`, `python-dotenv`, `pytest`
+- Modèle : `openai/gpt-6-luna` (slug figé, pas d'alias `latest`, pour que les mesures de la semaine 3 soient comparables)
+
+## Installation
+
+```bash
+git clone <url-du-repo>
+cd shopassist
+uv sync
+cp .env.example .env   # puis remplir OPENROUTER_API_KEY et LLM_MODEL
+uv run python hello.py
+```
+
+## Variables d'environnement
+
+| Variable | Rôle |
+|---|---|
+| `OPENROUTER_API_KEY` | Clé API OpenRouter (limite de crédits fixée sur le compte) |
+| `LLM_MODEL` | Slug exact du modèle utilisé |
+
+Le fichier `.env` n'est jamais commité. `.env.example` liste les variables attendues.
+
+---
+
+## Journal
+
+### Étape 0 – Setup
+
+**Essayé**
+- Création du compte OpenRouter, génération d'une clé API et limite de crédits.
+- Clone du repo et initialisation de l'environnement avec uv (Python 3.11, openai, pydantic, python-dotenv, pytest en dépendance de dev).
+- Configuration de `.env`, `.env.example` et `.gitignore`.
+- Script `hello.py` qui envoie « Bonjour » au modèle via OpenRouter.
+
+**Cassé**
+- `zsh: command not found: uv` : uv n'était pas installé sur la machine, il a fallu l'installer avant de pouvoir créer l'environnement.
+- Confusion sur le `.gitignore` : celui que je regardais (contenant `*`) était dans `.venv/`, créé par uv. Il n'y avait pas de `.gitignore` à la racine, donc `.env` n'était pas protégé.
+- Doute sur le slug du modèle : « openai » s'affichait comme un lien sur OpenRouter, mais il fait bien partie de l'identifiant (`openai/gpt-6-luna`).
+
+**Retenu**
+- Toujours vérifier qu'un secret est ignoré **avant** de le créer : `git check-ignore -v .env`.
+- `.venv/.gitignore` protège seulement l'environnement virtuel ; le projet a besoin de son propre `.gitignore` à la racine.
+- OpenRouter expose une API compatible OpenAI : il suffit de changer `base_url` dans le SDK `openai`.
+- `os.environ["..."]` plutôt que `os.getenv` : le script plante tout de suite et clairement si une variable manque.
+- Le modèle n'a pas de mémoire : tout le contexte passe par la liste `messages` envoyée à chaque appel. L'agent sera une boucle qui fait grandir cette liste.
+
+**Résultat :** `uv run python hello.py` → « Bonjour ! Comment puis-je vous aider ? » ✅
