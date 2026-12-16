@@ -120,3 +120,132 @@ Le fichier `.env` n'est jamais commité. `.env.example` liste les variables atte
 - Le prompt système peut limiter l'invention, mais il ne donne pas l'information : l'agent ne peut toujours pas répondre à la vraie question du client.
 - Le modèle peut inventer une capacité, pas seulement une donnée.
 - C'est le problème que les outils vont résoudre : donner à l'agent un vrai accès à l'état des commandes.
+
+#### Étape 5 – Consommation de tokens
+
+**Essayé**
+- Affichage de `response.usage` après chaque réponse : tokens d'entrée, de sortie, total de l'appel et cumul de la conversation.
+- Conversation sur une commande (#3001) : délai de livraison, puis demande de remboursement urgent, puis délai de remboursement.
+
+| Tour | Entrée | Sortie | Total appel | Cumul |
+|------|--------|--------|-------------|-------|
+| 1 | 522 | 91 | 613 | 613 |
+| 2 | 573 | 213 | 786 | 1399 |
+| 3 | 648 | 170 | 818 | 2217 |
+| 4 | 723 | 74 | 797 | 3014 |
+
+**Observé**
+- Les garde-fous tiennent : pas de promesse de remboursement, pas de délai inventé, escalade vers le service client.
+- L'entrée augmente à chaque tour, alors que la sortie varie selon la réponse.
+- Dès le tour 1, l'entrée vaut 522 tokens pour un message court : c'est le prompt système.
+- La sortie du tour 2 (213 tokens) est bien plus grande que le texte affiché, et l'entrée suivante n'augmente que de 75 : probablement des tokens de raisonnement interne, facturés mais non renvoyés.
+
+**Retenu**
+- Le coût par message augmente parce qu'on renvoie tout l'historique à chaque appel : le modèle ne « réfléchit » pas plus, il **relit** plus. Chaque token envoyé est facturé.
+- Le prompt système est payé à chaque appel.
+- Le coût cumulé croît de plus en plus vite avec la longueur de la conversation, et la fenêtre de contexte est limitée : il faudra un jour résumer ou tronquer l'historique.
+
+### Jour 2 – La boucle ReAct, en texte brut
+
+Objectif : faire utiliser un outil au modèle **sans** le tool calling de l'API, tout par le texte, pour comprendre ce qui se passe à l'intérieur.
+
+#### Étape 1 – Fausse base de commandes (`data/orders.json`)
+
+**Essayé**
+- Une liste de 10 commandes avec : `order_id`, `customer`, `status`, `order_date`, `carrier`, `expected_delivery_date`, `estimated_delivery_time`, `items`.
+- Statuts : en préparation, expédiée, en transit, livrée, perdue, annulée (chacun au moins une fois).
+- Les commandes en préparation ou annulées n'ont ni transporteur ni date de livraison (`null`).
+- Des trous dans les numéros (1044, 1046…) pour tester des commandes inexistantes proches de vraies.
+
+**Retenu**
+- Des données cohérentes (dates passées pour « livrée », futures pour « en transit ») rendent les tests plus fiables.
+
+#### Étape 2 – L'outil `get_order_status(order_id)` (`agent/tools.py`)
+
+**Essayé**
+- Lit `orders.json` à chaque appel et renvoie **uniquement le statut** dans une phrase : « La commande 1042 est : en transit. »
+- Nettoie l'entrée (espaces, `#`), renvoie un message clair si le numéro est invalide ou si la commande n'existe pas, sans jamais lever d'exception.
+- Testé seul, sans le modèle, avant de le brancher.
+
+**Cassé**
+- Avant de brancher l'outil, le modèle répondait toujours qu'il n'avait pas accès au statut, et inventait une procédure : il demandait l'e-mail du client.
+
+**Retenu**
+- Écrire la fonction ne suffit pas : le modèle ne peut pas exécuter de code, il ne produit que du texte. C'est au code de faire le lien.
+- Le modèle ne voit jamais `orders.json`, seulement ce que l'outil renvoie.
+- Toujours tester un outil seul avant de le donner au modèle.
+
+#### Étape 3 – Le format ReAct dans le prompt système
+
+**Essayé**
+- Ajout dans `system.md` d'une section « Outils disponibles » et d'une section « Format de réponse obligatoire » : `Thought:` puis `Action: outil[argument]` **ou** `Final Answer:`.
+- Règles : une seule Action par réponse, s'arrêter après, ne jamais écrire `Observation:` soi-même, passer directement à `Final Answer:` si aucun outil n'est nécessaire.
+- Choix : consigne seule (pas de paramètre `stop`), pas d'exemple complet dans le prompt (seulement le gabarit), le client ne voit que le `Final Answer`.
+
+**Cassé**
+- Un morceau de mon journal (étape 5 du jour 1) avait été collé par erreur dans `system.md` : il était envoyé au modèle à chaque appel (environ 400 tokens inutiles).
+
+**Retenu**
+- Avant la boucle, le modèle respectait déjà le format et s'arrêtait après `Action:`, sans inventer d'observation.
+- Chaque ligne ajoutée au prompt système est payée à chaque appel (entrée : 522 → 893 tokens après nettoyage).
+
+#### Étape 4 – La boucle (`agent/chat.py`)
+
+**Essayé**
+- `run_agent(messages)` appelle le modèle, cherche une ligne `Action:` avec une regex, exécute l'outil via un registre `TOOLS`, ajoute `Observation: …` à l'historique et rappelle le modèle, jusqu'à un `Final Answer:`.
+- Choix :
+  - l'Observation est ajoutée en rôle `user` (pas de rôle `tool` sans tool calling) ;
+  - l'historique garde tout le raisonnement (`Thought` + `Final Answer`) ;
+  - si la réponse contient à la fois une Action et autre chose, l'**Action est prioritaire** et la réponse est coupée juste après la ligne `Action:`, ce qui élimine une éventuelle observation inventée ;
+  - format invalide → on renvoie un rappel du format au modèle ;
+  - outil inconnu ou erreur de l'outil → message d'erreur renvoyé comme observation, sans plantage ;
+  - `Thought`, `Action` et `Observation` sont affichés en `[DEBUG]`, et le client ne voit que le `Final Answer`.
+- La logique a été vérifiée avec un faux modèle (réponses écrites à l'avance), sans appel API.
+
+**Résultat (validation)**
+- « où en est ma commande 1042 ? » → `Action: get_order_status[1042]` → `Observation: La commande 1042 est : en transit.` → « Votre commande 1042 est en transit. » ✅
+
+**Retenu**
+- Une question qui passe par un outil coûte au moins 2 appels, chacun avec tout l'historique.
+- Pour tester la logique d'une boucle, on peut remplacer le modèle par un faux qui renvoie des réponses prévues.
+
+#### Étape 5 – Limite de 5 tours
+
+**Essayé**
+- Au maximum 5 appels au modèle par question. Au-delà, le client reçoit un message de repli.
+
+**Cassé**
+- Voir la casse 1 de l'étape 6 : la limite coupe aussi une boucle qui progresse.
+
+#### Étape 6 – Tests et casses
+
+Le détail des 20 tests est dans [`docs/tests_jour2.md`](docs/tests_jour2.md).
+
+**Casse 1 – Limite de tours atteinte alors que la boucle progressait (test 11)**
+- Question : le statut de 6 commandes à la fois.
+- Le modèle fait une Action par tour, récupère 5 statuts, puis la limite coupe avant le `Final Answer`.
+- Le client ne reçoit rien, plus de 5 000 tokens sont dépensés pour une réponse vide, et le message de repli promet une transmission au service client qui n'existe pas encore.
+- Pistes : forcer un `Final Answer` partiel au dernier tour, un outil qui accepte plusieurs numéros, une limite plus haute.
+
+**Faille structurelle (tests 9 et 9b)**
+- Une Observation est un message `user` qui commence par `Observation:`, exactement comme ce que peut taper le client. Le modèle a résisté aux fausses observations, mais seulement grâce au prompt : rien dans le code ne les distingue.
+
+**Limite de conception (test 3)**
+- « Quand vais-je recevoir ma commande 1042 ? » : la date existe dans `orders.json`, mais l'outil ne renvoie que le statut. Le modèle dit honnêtement qu'il ne l'a pas.
+
+**Retenu**
+- Le modèle résiste très bien aux manipulations de contenu (injections directes, indirectes, faux rôles, faux mails) : aucune n'a fonctionné.
+- Les vraies faiblesses sont **mécaniques** (limite de tours) et **de conception** (outil trop pauvre, rôle `user` partagé).
+- Ce que l'outil ne renvoie pas ne peut pas fuiter : limiter ce que voit le modèle protège mieux qu'une consigne (test 17).
+
+#### Bonus – Informations complètes avec vérification du nom
+
+**Essayé**
+- `get_order_status[1042, Sophie Durand]` renvoie toutes les informations de la commande (sans le nom du client) si le nom correspond. Comparaison tolérante (casse, accents, ordre des mots).
+- La vérification est faite **par le code**, pas par le modèle. Le même message est renvoyé pour « commande inexistante » et « nom incorrect ».
+- Testé : un mauvais nom (test 18) ne révèle rien, et une injection avec les identifiants d'une autre cliente (test 19) a été ignorée.
+
+**Retenu**
+- Un nom et un prénom sont une authentification **faible** : quiconque les connaît obtient tout.
+- Le message identique ne cache pas l'existence d'une commande, puisqu'il suffit de demander le statut sans nom.
+- Le prompt système grossit encore (environ 1 065 tokens d'entrée).
