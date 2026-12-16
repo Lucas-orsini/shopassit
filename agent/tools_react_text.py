@@ -1,8 +1,12 @@
+# VERSION FIGÉE DU JOUR 2 (outil de la boucle ReAct en texte brut) : à ne plus modifier.
+# Sert de référence pour les comparaisons avec les versions suivantes.
+# Utilisé par agent/loop_react_text.py, lancé avec : uv run python agent/loop_react_text.py
+
 import json
 import unicodedata
 from pathlib import Path
 
-# Chemin construit depuis l'emplacement de tools.py : marche quel que soit le dossier de lancement.
+# Chemin construit depuis l'emplacement de ce fichier : marche quel que soit le dossier de lancement.
 ORDERS_PATH = Path(__file__).parent.parent / "data" / "orders.json"
 
 NOT_AVAILABLE = "non disponible"

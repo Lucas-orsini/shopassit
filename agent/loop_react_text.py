@@ -1,19 +1,23 @@
+# VERSION FIGÉE DU JOUR 2 (boucle ReAct en texte brut) : à ne plus modifier.
+# Sert de référence pour les comparaisons avec les versions suivantes.
+# Lancement : uv run python agent/loop_react_text.py
+
 import os
 import re
 from pathlib import Path
 from dotenv import load_dotenv
 from openai import OpenAI
 
-# Lancé avec "uv run python agent/chat.py", Python ajoute le dossier agent/ à sys.path :
-# tools.py, qui est à côté de chat.py, s'importe donc directement.
-from tools import get_order_status
+# Lancé avec "uv run python agent/loop_react_text.py", Python ajoute le dossier agent/ à sys.path :
+# tools_react_text.py, qui est à côté de ce fichier, s'importe donc directement.
+from tools_react_text import get_order_status
 
 load_dotenv()
 client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"])
 MODEL = os.environ["LLM_MODEL"]
 
-# Chemin construit depuis l'emplacement de chat.py : marche quel que soit le dossier de lancement.
-SYSTEM_PROMPT_PATH = Path(__file__).parent / "prompts" / "system.md"
+# Chemin construit depuis l'emplacement de ce fichier : marche quel que soit le dossier de lancement.
+SYSTEM_PROMPT_PATH = Path(__file__).parent / "prompts" / "system_react_text.md"
 
 # Registre des outils : le nom écrit par le modèle -> la fonction Python à appeler.
 TOOLS = {"get_order_status": get_order_status}
