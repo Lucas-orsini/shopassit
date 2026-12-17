@@ -88,6 +88,7 @@ def get_order_status(args: GetOrderStatusArgs) -> str:
       correspond. Sinon, le même message que pour une commande inexistante, pour ne jamais
       révéler qu'un numéro existe.
     """
+    """raise RuntimeError("panne simulée de la base des commandes")"""
     number = args.order_id
 
     # Nom absent ou vide après nettoyage (ex. "   ") : on se comporte comme sans nom.

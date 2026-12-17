@@ -6,8 +6,9 @@ Lancement : uv run python agent/chat.py
 from pathlib import Path
 
 # Lancé avec "uv run python agent/chat.py", Python ajoute le dossier agent/ à sys.path :
-# loop.py, qui est à côté de ce fichier, s'importe donc directement.
-from loop import run_agent
+# loop.py et memory.py, qui sont à côté de ce fichier, s'importent donc directement.
+from loop import log, run_agent
+from memory import COMPACT_THRESHOLD, compact, estimate_tokens
 
 # Chemin construit depuis l'emplacement de ce fichier : marche quel que soit le dossier de lancement.
 SYSTEM_PROMPT_PATH = Path(__file__).parent / "prompts" / "system.md"
@@ -19,6 +20,8 @@ def main():
     # Le prompt système est toujours le premier message.
     system_prompt = SYSTEM_PROMPT_PATH.read_text(encoding="utf-8")
     messages = [{"role": "system", "content": system_prompt}]
+    # Repères pour choisir un seuil : le prompt système n'est jamais compacté.
+    log(f"[Mémoire] Prompt système : ~{estimate_tokens(messages)} tokens estimés | seuil de compaction : {COMPACT_THRESHOLD}")
 
     while True:
         user_input = input("\nVous : ").strip()
@@ -29,6 +32,8 @@ def main():
 
         # On ajoute la question du client, puis l'agent travaille (outils compris) jusqu'à sa réponse.
         messages.append({"role": "user", "content": user_input})
+        # Compaction éventuelle, uniquement ici : jamais au milieu d'un enchaînement d'outils.
+        messages = compact(messages)
         answer = run_agent(messages)
         print(f"\nShopAssist : {answer}")
 
