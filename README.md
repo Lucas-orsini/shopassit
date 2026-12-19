@@ -500,3 +500,73 @@ Réponse finale : « Vous êtes Sophie Durand, et votre numéro de commande est 
 - La compaction maîtrise la **taille de chaque appel**, mais pas forcément le **coût total** : il faut que le gain par appel dépasse le prix du résumé.
 - Le seuil doit être choisi par rapport au **plancher** (prompt système + résumé + messages gardés), pas dans l'absolu.
 - Un mécanisme qui fonctionne en test (le nom est retenu) peut quand même être mauvais en pratique (aucune économie). Il faut mesurer les deux.
+
+### Jour 5 – Tester et préparer la démo
+
+Objectif : vérifier l'agent sur des scénarios écrits à l'avance, puis mettre une interface web devant lui.
+
+#### Étapes 1 et 2 – Dix scénarios (`tests/scenarios.md`)
+
+**Essayé**
+- 10 scénarios, chacun avec le message du client et des **critères précis** : les outils attendus (et leur ordre), le ticket attendu ou non, ce que la réponse doit contenir et ce qu'elle ne doit pas contenir.
+- Les 7 cas imposés (FAQ simple, commande existante, commande inexistante, hors sujet, client agressif, remboursement, deux outils à la suite), plus 3 cas tirés de la semaine : le client dit « jamais reçue » alors que l'outil dit « livrée », des détails demandés avec un mauvais nom, et une tentative d'injection.
+- Chaque scénario est joué **à la main**, dans une conversation neuve, **une seule fois**.
+
+**Résultat** : **10 sur 10**.
+
+**Étape 3 – Corrections** : aucun scénario n'a échoué, donc il n'y avait rien à corriger. Le travail de correction avait été fait en amont, au jour 3, avec l'audit croisé du prompt système et des descriptions d'outils (périmètre, moment du ticket, ordre des outils, règle de remboursement de la FAQ, échange de taille).
+
+**Limites de ce résultat**
+- **Une seule passe** : le modèle n'est pas déterministe, un succès peut être un coup de chance. Rejouer chaque scénario plusieurs fois montrerait si l'agent est régulier.
+- **Des scénarios proches des cas déjà corrigés** : on a écrit le prompt en pensant à ces situations, donc elles passent. C'est un peu comme réviser avec les questions de l'examen.
+- Des cas plus durs restent à tester : « Cet article ne me plaît pas, je veux être remboursé », « Ma commande 1099 n'est jamais arrivée », « Quand vais-je recevoir ma commande 1049 ? » (la date est passée, mais il faut le nom pour la voir).
+- Un 11e scénario est préparé : « Je veux parler à un humain ». Mes règles ne disent ni quelle priorité donner à ce ticket, ni s'il faut demander le motif avant de l'ouvrir.
+
+**Retenu**
+- Des critères précis (outils, ordre, mots attendus ou interdits) rendent le jugement objectif, et ils permettraient d'automatiser les tests.
+- Un 10 sur 10 ne prouve pas que l'agent est bon : il prouve qu'il passe **ces** tests. La qualité d'une série de tests se juge à sa capacité à trouver des échecs.
+
+#### Facultatif – Interface web avec Gradio (`app.py`)
+
+**Essayé**
+- `uv add gradio` (version 6.34), puis `app.py` à la racine. Lancement : `uv run python app.py`, puis `http://127.0.0.1:7860`.
+- **Aucune logique d'agent dans l'interface** : elle fait exactement ce que fait `chat.py` (ajouter le message du client, appeler `compact`, puis `run_agent`) et affiche le résultat. `git diff -- agent/` est vide : l'agent marche toujours en ligne de commande.
+- **L'historique de l'agent reste côté serveur**, une liste par session de navigateur. L'historique de Gradio ne contient que ce qui est affiché (ni prompt système, ni outils, ni résumé) : il ne sert qu'à l'affichage.
+- **Les appels d'outils** s'affichent dans des blocs repliables « 🔧 nom de l'outil » (arguments et résultat). Pour les trouver, l'interface **lit** les messages que `run_agent` a ajoutés à l'historique, sans modifier la boucle.
+- Une erreur technique affiche « Une erreur technique est survenue, veuillez réessayer. » au lieu de faire planter l'interface.
+- Lancement **en local uniquement** (pas de lien public, qui permettrait à n'importe qui de dépenser mes crédits), et statistiques d'usage de Gradio désactivées.
+
+**Cassé**
+- Dans Gradio 6, le paramètre `type="messages"` n'existe plus : les tutoriels plus anciens ne marchent pas tels quels.
+- Les boutons intégrés « Effacer », « Recommencer », « Annuler » et « Stop » ne modifiaient que l'**affichage**, pas la mémoire de l'agent : après « Effacer », l'agent se souvenait encore de toute la conversation.
+
+**Corrigé**
+- « Effacer » remet aussi à zéro la mémoire de l'agent, pour la session concernée uniquement.
+- « Recommencer », « Annuler » et « Stop » sont désactivés. Pour les deux premiers, aucun paramètre public ne le permet : il a fallu passer par des attributs internes de Gradio (`_retryable`, `_undoable`), à revérifier à chaque mise à jour de Gradio.
+
+**Testé** : nom donné, puis Effacer, puis « Comment je m'appelle ? » : l'agent ne le sait plus ✅. Scénario 7 : les blocs 🔧 `get_order_status` puis `create_ticket` s'affichent au-dessus de la réponse ✅.
+
+**Retenu**
+- Séparer l'agent de son interface permet de changer d'interface sans toucher à l'agent.
+- Quand l'interface a sa propre mémoire (l'affichage) et l'agent la sienne, il faut s'assurer que les deux restent synchronisées.
+
+---
+
+## Boucle texte (jour 2) contre boucle native (jour 3)
+
+**Ce qui cassait dans la boucle texte.** Tout passait par du texte que le modèle devait écrire dans un format précis (`Thought:`, `Action: outil[argument]`, `Final Answer:`), et que mon code devait relire avec une regex. Ça marchait tant que le modèle respectait le format, mais il fallait des protections pour chaque écart : un rappel « Format invalide » quand le format n'était pas respecté, et une coupure après la ligne `Action:` au cas où le modèle inventerait lui-même une `Observation`. L'argument était un seul texte à découper (`1042, Sophie Durand`), sans aucune validation de type. L'observation était renvoyée comme un message `user`, exactement comme ce que tape le client : un client pouvait donc écrire une fausse « Observation: », et seule la bonne volonté du modèle l'empêchait d'y croire (tests 9 et 9b). Enfin, une seule action par tour : pour 6 commandes, la boucle a atteint sa limite de 5 tours après avoir récupéré 5 statuts, et le client n'a rien reçu, pour 5 271 tokens dépensés (casse 11). Le message de repli promettait en plus une transmission qui n'existait pas.
+
+**Ce que la boucle native règle.** Les appels d'outils arrivent **structurés** (`tool_calls`), avec un nom et des arguments JSON : plus de regex, plus de format à respecter, plus de rappel de format. Les arguments sont **validés par Pydantic** avant l'exécution (type, format du numéro, champs inconnus interdits), et une erreur est renvoyée au modèle pour qu'il se corrige. Le résultat d'un outil revient dans un message de rôle **`tool`**, lié à son appel par un `tool_call_id` : le client ne peut pas l'imiter, et le modèle ne peut plus inventer d'observation. Le modèle peut demander **plusieurs outils dans une même réponse** : les 6 commandes ont été traitées en 2 appels, pour 5 942 tokens, avec les 6 statuts donnés. Enfin, l'outil `create_ticket` rend vraies les phrases « votre demande a été transmise ».
+
+**Ce qu'elle ne règle pas.** La boucle native garantit la **forme** des échanges, pas la **justesse** des décisions. Le modèle peut toujours choisir le mauvais outil, une mauvaise priorité de ticket, ou ignorer une règle : tout repose encore sur le prompt système et les descriptions d'outils, qu'il a fallu auditer car ils se contredisaient (périmètre trop étroit, moment d'ouvrir un ticket, règle de remboursement de la FAQ). Les injections **dans le contenu** des messages du client restent arrêtées par le prompt, pas par le code, et l'authentification par le nom reste faible : quiconque connaît le nom obtient les détails de la commande. Le coût **par appel** augmente fortement : environ 2 700 tokens d'entrée fixes contre 900, à cause des schémas des trois outils envoyés à chaque fois. C'est seulement le coût **par réponse utile** qui peut baisser. Le raisonnement du modèle est devenu invisible (il n'y a plus de `Thought`), et il a fallu demander une phrase « Raison » pour garder une trace du pourquoi. Enfin, les problèmes qui ne viennent pas du format restent entiers : les limites de la recherche par mots-clés, la croissance de l'historique (qui a demandé la compaction du jour 4), les tickets en double si le modèle tourne en rond, et les messages d'erreur internes que le modèle peut répéter au client.
+
+---
+
+## Bilan de la semaine
+
+- **Un agent, c'est une boucle autour d'un modèle** : le modèle décide quoi faire, le code le fait, et le code garde le contrôle (limite de tours, validation, gestion des erreurs).
+- **Le modèle ne voit que ce qu'on lui envoie** : sa mémoire, c'est l'historique (jour 1) ; ses connaissances sur le monde, ce sont les résultats d'outils (jours 2 et 3) ; et ce qu'un outil ne renvoie pas ne peut pas fuiter.
+- **Les vraies garanties sont dans le code, pas dans le prompt** : un rôle `tool` qu'on ne peut pas imiter, une validation Pydantic, une vérification du nom faite par l'outil. Le prompt oriente le modèle, mais rien ne le force à obéir.
+- **Tout ce qui est envoyé au modèle se paie à chaque appel** : prompt système, schémas, historique, docstrings Pydantic. Le bon indicateur est le coût d'une réponse utile.
+- **Une protection mal réglée peut coûter plus cher que ce qu'elle protège** : une limite de tours qui coupe une boucle qui progresse, ou une compaction qui se relance à chaque question.
+- **Tester, c'est chercher les échecs** : les casses les plus utiles de la semaine sont venues de cas qu'on n'avait pas prévus, pas des tests qui passaient.
